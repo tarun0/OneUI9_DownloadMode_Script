@@ -16,13 +16,15 @@ Maintenance mode, no removing the screen lock, no root, no unlocked bootloader r
 
 - Your phone is a Samsung Galaxy on **One UI 8.5 or later** and tries to enter Download mode, but
   instead shows **"Reboot Device — D2"**.
-- The phone **boots into Android at all**, even if it never gets past a lock screen or a "stuck"
-  screen like FallbackHome ("Phone is starting"). The modem that answers this command lives in
-  Android's USB stack, so the phone has to be running Android, not sitting on the D2 screen itself
-  (which exposes no USB at all) or fully powered off.
+- The phone has gotten **past its lock screen at least once this boot** — stuck on something *after*
+  that, like FallbackHome ("Phone is starting"), is fine. **Tested directly: a phone sitting
+  untouched at the lock screen presents no Samsung USB device at all — not even a charge-only one.**
+  One UI's USB restrictions block the modem interface until the device has been unlocked, so there is
+  nothing for this script to talk to before that point, even though the phone is fully booted.
 
-If your phone is completely dead, bricked at the bootloader level, or hardware-damaged, this will not
-help — there has to be a live Android USB modem to talk to.
+If your phone never gets past its own lock screen, is completely dead, bricked at the bootloader
+level, or hardware-damaged, this will not help — there has to be a live Android USB modem to talk to,
+and that only appears after an unlock.
 
 ## Requirements
 
@@ -46,7 +48,17 @@ python3 samsung-download-mode.py --self-test   # read-only: verify detection log
 python3 samsung-download-mode.py               # probe, ask for confirmation, then trigger
 python3 samsung-download-mode.py --yes         # skip the confirmation prompt
 python3 samsung-download-mode.py --port /dev/cu.usbmodemXXXX   # use a specific port
+python3 samsung-download-mode.py --wait 300 --yes   # poll for up to 5 minutes, no prompt
+python3 samsung-download-mode.py --wait -1 --yes    # poll indefinitely (Ctrl+C to stop)
 ```
+
+**`--wait` is for a bootlooping or softbricked phone** whose USB connection flickers in and out for
+a few seconds at a time as it keeps restarting. Without it, the script checks once and exits if
+nothing answers — which usually means you'd have to time a manual retry to the exact few-second
+window the phone is reachable in. With `--wait N` (or `--wait -1` to wait forever), it polls
+continuously and fires the instant the phone's AT port appears, with no manual timing needed.
+Combine with `--yes` to skip the confirmation prompt so it can act unattended, since you likely
+won't be watching the terminal at the exact moment it catches the phone.
 
 ```powershell
 # Windows
@@ -55,6 +67,7 @@ python3 samsung-download-mode.py --port /dev/cu.usbmodemXXXX   # use a specific 
 .\samsung-download-mode.ps1
 .\samsung-download-mode.ps1 -Port COM7 -Yes
 ```
+The Windows script does not yet have a `-Wait` equivalent — see the note at the bottom of this file.
 
 ## Reading the result
 
@@ -110,6 +123,13 @@ Maintenance mode, the D2 QR/operator-code flow) closed off by the same screen-lo
 up fixing that particular phone — the underlying fault was deeper than Download mode could reach —
 but the bypass itself worked cleanly and reproducibly, and the gate it gets around affects anyone in
 a similar stuck state. Sharing it in case it saves someone else's device, or at least their data.
+
+## Known gap
+
+`samsung-download-mode.ps1` doesn't have a `-Wait` polling mode yet — only the Python script does.
+If you need it on Windows for a bootlooping device, either poll by hand (rerun the script every
+couple of seconds) or port the `wait_for_at_port` function from the Python script, which is short
+and self-contained.
 
 ## License
 

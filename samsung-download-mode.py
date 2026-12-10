@@ -16,10 +16,16 @@ Requirements:
 
 Usage:
   samsung-download-mode.py --list          # show candidate ports and USB state, change nothing
-  samsung-download-mode.py                 # probe, confirm, then trigger
+  samsung-download-mode.py                 # probe once, confirm, then trigger
   samsung-download-mode.py --yes           # no confirmation prompt
   samsung-download-mode.py --port /dev/cu.usbmodemXXXX
   samsung-download-mode.py --self-test     # verify detection logic, send nothing
+  samsung-download-mode.py --wait 300 --yes
+      # poll for up to 300s instead of checking once, then trigger with no prompt. For a
+      # bootlooping/softbricked phone whose USB flickers in and out every few seconds as it
+      # reboots — leave this running and it fires the instant the AT port appears.
+  samsung-download-mode.py --wait -1 --yes
+      # same, but wait indefinitely (Ctrl+C to give up)
 """
 
 import argparse
@@ -150,6 +156,40 @@ def wait_for_download(timeout_s=30):
     return False
 
 
+def wait_for_at_port(timeout_s):
+    """Poll for a Samsung device exposing a port that answers AT. Returns the port, or None if
+    the wait ends without one (timeout, or the device reached Download mode on its own).
+
+    timeout_s < 0 waits indefinitely (Ctrl+C to give up). For a bootlooping/softbricked phone
+    whose USB connection flickers in and out every few seconds as it reboots — this catches the
+    brief window where the AT port exists instead of requiring a precisely timed manual retry.
+    """
+    if timeout_s == 0:
+        return None     # explicit fast path: no iteration, no hardware I/O, no race on the clock
+    forever = timeout_s < 0
+    deadline = None if forever else time.time() + timeout_s
+    last_report = 0.0
+    print("Waiting for the phone's AT port to appear"
+          + ("" if forever else f" (up to {timeout_s}s)")
+          + " — useful while a device is bootlooping. Ctrl+C to give up.")
+    try:
+        while forever or time.time() < deadline:
+            if in_download_mode():
+                print("  already in Download mode.")
+                return None
+            port = find_at_port(candidate_ports())
+            if port:
+                return port
+            now = time.time()
+            if now - last_report >= 5:
+                print("  ...still waiting")
+                last_report = now
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\nGiving up (Ctrl+C).", file=sys.stderr)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description="Force a Samsung Galaxy into Download mode.")
     ap.add_argument("--port", help="serial port to use instead of auto-detecting")
@@ -157,6 +197,11 @@ def main():
     ap.add_argument("--yes", "-y", action="store_true", help="skip the confirmation prompt")
     ap.add_argument("--self-test", action="store_true", help="check detection logic, send nothing")
     ap.add_argument("--timeout", type=int, default=30, help="seconds to wait for Download mode")
+    ap.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                     help="poll for the phone's AT port instead of checking once; for a "
+                          "bootlooping device whose USB flickers in and out. 0 (default) = "
+                          "check once and exit if not found. Negative = wait indefinitely "
+                          "(Ctrl+C to stop). Ignored if --port is given.")
     args = ap.parse_args()
 
     if platform.system() not in ("Darwin", "Linux"):
@@ -197,6 +242,14 @@ def main():
             if got != want:
                 ok = False
                 print(f"  FAIL {name}: got {got!r}, want {want!r}")
+        # --wait 0 (the default) must return instantly with no hardware I/O, not poll/hang.
+        t0 = time.time()
+        got_wait0 = wait_for_at_port(0)
+        waited = time.time() - t0
+        if got_wait0 is not None or waited > 1:
+            ok = False
+            print(f"  FAIL wait_for_at_port(0): returned {got_wait0!r} after {waited:.2f}s, "
+                  "want None almost instantly")
         print(f"  download-mode pid   : {hex(DOWNLOAD_PID)} detected now: {in_download_mode()}")
         print("PASS" if ok else "FAIL")
         return 0 if ok else 1
@@ -211,12 +264,6 @@ def main():
         print("Already in Download mode (04E8:685D). Nothing to do.")
         return 0
 
-    if not products:
-        print("No Samsung device on USB.", file=sys.stderr)
-        print("Connect the phone and make sure it is booted into Android (a phone stuck on\n"
-              '"Phone is starting" is fine). The D2 screen exposes no USB at all.', file=sys.stderr)
-        return 1
-
     port = args.port
     if port:
         try:
@@ -226,7 +273,24 @@ def main():
         except OSError as e:
             print(f"Cannot open {port}: {e}", file=sys.stderr)
             return 1
+
+    elif args.wait:
+        port = wait_for_at_port(args.wait)
+        if not port:
+            if in_download_mode():
+                print("Already in Download mode (04E8:685D). Nothing to do.")
+                return 0
+            print("No AT port appeared before giving up.", file=sys.stderr)
+            return 1
+
     else:
+        if not products:
+            print("No Samsung device on USB.", file=sys.stderr)
+            print("Connect the phone and make sure it is booted into Android (a phone stuck on\n"
+                  '"Phone is starting" is fine). The D2 screen exposes no USB at all.\n'
+                  "Tip: --wait SECONDS polls instead of checking once — useful for a\n"
+                  "bootlooping device whose USB flickers in and out.", file=sys.stderr)
+            return 1
         if not ports:
             print("No serial ports found, even though a Samsung device IS on the bus\n"
                   f"(USB product(s): {sorted(hex(p) for p in products)}).\n"
@@ -240,7 +304,8 @@ def main():
             print(f"Found {len(ports)} serial port(s) ({ports}) but none answered AT with OK.\n"
                   "This usually means: the modem hadn't finished initialising yet (unplug,\n"
                   "wait ~5s after it reconnects, retry), or something else already has the\n"
-                  "port open (another instance of this script, screen/minicom, Smart Switch).",
+                  "port open (another instance of this script, screen/minicom, Smart Switch).\n"
+                  "Tip: --wait SECONDS polls instead of checking once.",
                   file=sys.stderr)
             return 1
 
